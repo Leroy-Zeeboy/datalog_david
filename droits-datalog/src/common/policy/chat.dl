@@ -1,0 +1,106 @@
+% Politique des droits de la messagerie.
+% Le serveur fournit les faits ; ces règles décident.
+
+% --- Envoyer et livrer ---
+
+% En mode all, un membre qui n'est pas en sourdine peut envoyer.
+allow(U, "gbroadcast", G, "-") :- request(U, "gbroadcast", G, "-"), member(G, U),
+    not(muted(G, U)), setting(G, "send", "all").
+
+% Un message de groupe est livré aux autres membres qui n'ont pas bloqué l'expéditeur.
+% blocked(D, U) se lit « D a bloqué U ».
+deliver(D) :- request(U, "gbroadcast", G, "-"), member(G, D), U != D, not(blocked(D, U)).
+
+% Le propriétaire et les administrateurs envoient dans les deux modes,
+% même si un fait muted subsiste.
+allow(U, "gbroadcast", G, "-") :- request(U, "gbroadcast", G, "-"), group_admin(G, U).
+
+% --- Rôles et rangs ---
+rank("owner", 3).
+rank("admin", 2).
+rank("member", 1).
+
+% Le demandeur est strictement au-dessus de la cible, dans le même groupe.
+above(G, U, D) :- role(G, U, RU), role(G, D, RD), rank(RU, N), rank(RD, M), N > M.
+
+% Propriétaire ou administrateur.
+group_admin(G, U) :- role(G, U, "owner").
+group_admin(G, U) :- role(G, U, "admin").
+
+% --- Capacité : trois membres au plus ---
+capacity(3).
+
+% Taille d'un groupe : on fixe G avec group(G), puis on compte les U tels que member(G, U).
+size(G, N) :- group(G), count(U, member(G, U), N).
+
+% Il reste de la place quand la taille est strictement inférieure à la capacité.
+has_room(G) :- size(G, N), capacity(C), N < C.
+
+% --- Créer un groupe, y entrer et en sortir ---
+
+% Créer : le nom doit être libre.
+allow(U, "cgroupe", G, "-") :- request(U, "cgroupe", G, "-"), not(group(G)).
+
+% Entrer en mode open : ni membre ni banni, et il reste de la place.
+allow(U, "join", G, "-") :- request(U, "join", G, "-"), group(G),
+    not(member(G, U)), not(banned(G, U)), has_room(G), setting(G, "join", "open").
+
+% Entrer en mode invite : il faut aussi une invitation.
+allow(U, "join", G, "-") :- request(U, "join", G, "-"), group(G),
+    not(member(G, U)), not(banned(G, U)), has_room(G), setting(G, "join", "invite"),
+    invited(G, U).
+
+% Sortir : il faut être membre, et le propriétaire ne peut pas partir.
+allow(U, "leave", G, "-") :- request(U, "leave", G, "-"), member(G, U),
+    not(role(G, U, "owner")).
+
+% --- Consulter : une seule condition pour les trois commandes ---
+consult("members").
+consult("msgs").
+consult("states").
+
+allow(U, A, G, "-") :- request(U, A, G, "-"), consult(A), member(G, U).
+
+% --- Inviter et modérer ---
+
+% Qui peut inviter : tous les membres (all) ou seulement owner et admins (admins).
+inviter(G, U) :- member(G, U), setting(G, "invite", "all").
+inviter(G, U) :- group_admin(G, U), setting(G, "invite", "admins").
+
+% Inviter : un compte ni membre, ni banni, ni déjà invité.
+allow(U, "invite", G, D) :- request(U, "invite", G, D), inviter(G, U),
+    not(member(G, D)), not(banned(G, D)), not(invited(G, D)).
+
+% Exclure : rang strictement supérieur à celui de la cible.
+allow(U, "kick", G, D) :- request(U, "kick", G, D), above(G, U, D).
+
+% Bannir : le propriétaire, sur un compte ni propriétaire, ni administrateur, ni déjà banni.
+allow(U, "ban", G, D) :- request(U, "ban", G, D), role(G, U, "owner"),
+    not(role(G, D, "owner")), not(role(G, D, "admin")), not(banned(G, D)).
+
+% Lever un bannissement : propriétaire ou administrateur, sur un bannissement existant.
+allow(U, "unban", G, D) :- request(U, "unban", G, D), group_admin(G, U), banned(G, D).
+
+% Promouvoir : le propriétaire promeut un simple membre.
+allow(U, "promote", G, D) :- request(U, "promote", G, D), role(G, U, "owner"),
+    role(G, D, "member").
+
+% Rétrograder : le propriétaire ramène un administrateur au rôle member.
+allow(U, "demote", G, D) :- request(U, "demote", G, D), role(G, U, "owner"),
+    role(G, D, "admin").
+
+% Mettre en sourdine : rang strictement supérieur, cible pas déjà en sourdine.
+allow(U, "mute", G, D) :- request(U, "mute", G, D), above(G, U, D), not(muted(G, D)).
+
+% Lever une sourdine : propriétaire ou administrateur, sur une sourdine existante.
+allow(U, "unmute", G, D) :- request(U, "unmute", G, D), group_admin(G, U), muted(G, D).
+
+% --- Réglages ---
+
+% Régler le groupe : propriétaire ou administrateur.
+% La clé et la valeur sont validées par le serveur ; la politique décide du droit.
+allow(U, "set", G, "-") :- request(U, "set", G, "-"), group_admin(G, U).
+
+% --- Blocages personnels : le groupe vaut "-", on ne peut bloquer qu'un autre compte ---
+allow(U, "block", "-", D) :- request(U, "block", "-", D), U != D.
+allow(U, "unblock", "-", D) :- request(U, "unblock", "-", D), U != D.
